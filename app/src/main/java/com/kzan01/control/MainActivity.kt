@@ -1,6 +1,7 @@
 package com.kzan01.control
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -14,19 +15,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.kzan01.control.bluetooth.KzBluetoothManager
+import com.kzan01.control.service.KzControlService
 import com.kzan01.control.ui.KzControlScreen
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var btManager: KzBluetoothManager
-    private var hasBtPermission by mutableStateOf(false)
+    private var hasRequiredPermissions by mutableStateOf(false)
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        hasBtPermission = results.values.all { it }
-        if (hasBtPermission) {
-            btManager.autoFindAndConnect()
+    ) { _ ->
+        hasRequiredPermissions = checkBluetoothPermissions()
+        if (hasRequiredPermissions) {
+            startControlServiceAndConnect()
         }
     }
 
@@ -34,12 +36,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        btManager = KzBluetoothManager(applicationContext)
-        hasBtPermission = checkBluetoothPermissions()
-        if (!hasBtPermission) {
-            requestBluetoothPermissions()
+        btManager = KzAppHolder.getBluetoothManager(applicationContext)
+        hasRequiredPermissions = checkBluetoothPermissions()
+        if (!hasRequiredPermissions || !hasNotificationPermission()) {
+            requestAllPermissions()
         } else {
-            btManager.autoFindAndConnect()
+            startControlServiceAndConnect()
         }
 
         setContent {
@@ -56,8 +58,8 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = colorScheme) {
                 KzControlScreen(
                     state = uiState,
-                    hasPermission = hasBtPermission,
-                    onRequestPermission = { requestBluetoothPermissions() },
+                    hasPermission = hasRequiredPermissions,
+                    onRequestPermission = { requestAllPermissions() },
                     onRefresh = {
                         if (uiState.deviceAddress != null) {
                             btManager.refreshInfo()
@@ -73,7 +75,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requiredPermissions(): Array<String> {
+    private fun startControlServiceAndConnect() {
+        btManager.autoFindAndConnect()
+        if (hasNotificationPermission()) {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, KzControlService::class.java)
+            )
+        }
+    }
+
+    private fun bluetoothPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
@@ -84,18 +96,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun allPermissions(): Array<String> {
+        val list = bluetoothPermissions().toMutableList()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return list.toTypedArray()
+    }
+
     private fun checkBluetoothPermissions(): Boolean {
-        return requiredPermissions().all {
+        return bluetoothPermissions().all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
     }
 
-    private fun requestBluetoothPermissions() {
-        permLauncher.launch(requiredPermissions())
+    private fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        btManager.release()
+    private fun requestAllPermissions() {
+        permLauncher.launch(allPermissions())
     }
 }
