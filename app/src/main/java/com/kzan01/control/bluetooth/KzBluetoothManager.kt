@@ -2,6 +2,10 @@ package com.kzan01.control.bluetooth
 
 import android.annotation.SuppressLint
 import android.bluetooth.*
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -17,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -55,6 +60,9 @@ class KzBluetoothManager(private val context: Context) {
 
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
+    private var leScanner: BluetoothLeScanner? = null
+    private var scanCallback: ScanCallback? = null
+
     private var sppSocket: BluetoothSocket? = null
     private var sppOut: OutputStream? = null
     private var sppIn: InputStream? = null
@@ -65,11 +73,20 @@ class KzBluetoothManager(private val context: Context) {
 
     private var auth: RcspAuth? = null
     private var authRandom: ByteArray? = null
-    private var authDone = false
-    private var authInProgress = false
+    @Volatile private var authDone = false
+    @Volatile private var authInProgress = false
+    @Volatile private var rcspSeen = false
     private val seq = AtomicInteger(1)
     private val rxBuffer = ByteArrayOutputStream()
     private val writeLock = Any()
+
+    private val sppUuidCandidates = listOf(
+        JlProtocol.SVC_UUID,
+        JlProtocol.SVC_ALT_UUID,
+        UUID.fromString("0000fe01-0000-1000-8000-00805f9b34fb"),
+        UUID.fromString("00001107-d102-11e1-9b23-00025b00a5a5"),
+        JlProtocol.SPP_UUID
+    )
 
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -180,6 +197,7 @@ class KzBluetoothManager(private val context: Context) {
         targetDevice = device
         authDone = false
         authInProgress = false
+        rcspSeen = false
         rxBuffer.reset()
 
         _state.update {
@@ -187,21 +205,73 @@ class KzBluetoothManager(private val context: Context) {
                 deviceName = device.name ?: "KZ AN01",
                 deviceAddress = device.address,
                 connectionState = ConnectionState.CONNECTING,
-                transportLabel = "Conectando BLE GATT...",
-                statusLog = "Iniciando enlace RCSP con ${device.name ?: device.address}"
+                transportLabel = "Buscando enlace RCSP...",
+                statusLog = "Conectando con ${device.name ?: device.address}"
             )
         }
 
-        // Try BLE GATT first (standard for JieLi TWS/hooks like KZ AN01)
+        // 1. Try direct BLE GATT on the device MAC
         gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
 
-        // Fallback to Classic SPP if BLE GATT doesn't authenticate within 4s
+        // 2. Also scan BLE in case the earbuds advertise BLE on a different MAC than Classic A2DP
+        startBleScanForTarget()
+
+        // 3. Fallback to JieLi Classic SPP if BLE GATT hasn't connected within 3s
         scope.launch {
-            delay(4000)
-            if (!authDone && sppOut == null && targetDevice?.address == device.address) {
-                _state.update { it.copy(statusLog = "BLE sin respuesta RCSP, intentando Classic SPP...") }
+            delay(3000)
+            if (writeChar == null && !rcspSeen && sppOut == null && targetDevice?.address == device.address) {
+                _state.update { it.copy(statusLog = "Intentando enlace Classic SPP JieLi...") }
                 openSppFallback(device)
             }
+        }
+    }
+
+    private fun startBleScanForTarget() {
+        val scanner = adapter?.bluetoothLeScanner ?: return
+        leScanner = scanner
+        stopBleScan()
+
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (writeChar != null || rcspSeen) {
+                    stopBleScan()
+                    return
+                }
+                val dev = result.device ?: return
+                val name = (result.scanRecord?.deviceName ?: dev.name ?: "").lowercase()
+                val hasJlUuid = result.scanRecord?.serviceUuids?.any {
+                    it.uuid == JlProtocol.SVC_UUID || it.uuid == JlProtocol.SVC_ALT_UUID
+                } == true
+                if (name.contains("an01") || name.contains("kz") || hasJlUuid) {
+                    stopBleScan()
+                    if (dev.address != targetDevice?.address) {
+                        _state.update { it.copy(statusLog = "BLE encontrado en ${dev.address}, conectando...") }
+                        try { gatt?.disconnect(); gatt?.close() } catch (_: Throwable) {}
+                        gatt = dev.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+                    }
+                }
+            }
+        }
+        scanCallback = cb
+        try {
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(null, settings, cb)
+            scope.launch {
+                delay(8000)
+                stopBleScan()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun stopBleScan() {
+        val cb = scanCallback ?: return
+        scanCallback = null
+        try {
+            leScanner?.stopScan(cb)
+        } catch (_: Throwable) {
         }
     }
 
@@ -242,6 +312,7 @@ class KzBluetoothManager(private val context: Context) {
             if (wr == null || nt == null) return
 
             writeChar = wr
+            stopBleScan()
             g.setCharacteristicNotification(nt, true)
             val cccd = nt.getDescriptor(JlProtocol.CCCD_UUID)
             if (cccd != null) {
@@ -254,13 +325,13 @@ class KzBluetoothManager(private val context: Context) {
                     g.writeDescriptor(cccd)
                 }
             } else {
-                startAuth()
+                startAuth(viaSpp = false)
             }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (descriptor.uuid == JlProtocol.CCCD_UUID && status == BluetoothGatt.GATT_SUCCESS) {
-                startAuth()
+                startAuth(viaSpp = false)
             }
         }
 
@@ -278,36 +349,96 @@ class KzBluetoothManager(private val context: Context) {
 
     private fun openSppFallback(device: BluetoothDevice) {
         io.execute {
+            if (writeChar != null || rcspSeen) return@execute
             try {
-                val sock = device.createRfcommSocketToServiceRecord(JlProtocol.SPP_UUID)
                 adapter?.cancelDiscovery()
-                sock.connect()
-                sppSocket = sock
-                sppOut = sock.outputStream
-                sppIn = sock.inputStream
-                _state.update {
-                    it.copy(
-                        transportLabel = "Classic SPP conectado · Autenticando",
-                        statusLog = "SPP abierto, iniciando handshake RCSP..."
-                    )
-                }
-                startAuth()
-                sppThread = Thread {
-                    val buf = ByteArray(1024)
-                    try {
-                        while (sppIn != null) {
-                            val n = sppIn?.read(buf) ?: -1
-                            if (n <= 0) break
-                            onIncomingBytes(buf.copyOfRange(0, n))
-                        }
-                    } catch (_: Throwable) {
+            } catch (_: Throwable) {
+            }
+
+            val candidates = LinkedHashSet<UUID>(sppUuidCandidates)
+            try {
+                device.uuids?.forEach { p ->
+                    val u = p?.uuid ?: return@forEach
+                    val s = u.toString().lowercase()
+                    if (!s.startsWith("0000110b") && !s.startsWith("0000110e") &&
+                        !s.startsWith("0000111e") && !s.startsWith("00001108") &&
+                        !s.startsWith("0000110c") && !s.startsWith("0000110f")
+                    ) {
+                        candidates.add(u)
                     }
-                }.apply { start() }
-            } catch (e: Throwable) {
-                _state.update {
-                    it.copy(statusLog = "SPP falló: ${e.message ?: "no disponible"}")
+                }
+            } catch (_: Throwable) {
+            }
+
+            for (uuid in candidates) {
+                if (writeChar != null || rcspSeen) return@execute
+                if (tryConnectSpp(device, uuid, insecure = false) ||
+                    tryConnectSpp(device, uuid, insecure = true)
+                ) {
+                    _state.update {
+                        it.copy(
+                            connectionState = ConnectionState.CONNECTED_A2DP_ONLY,
+                            transportLabel = "Classic SPP conectado · Autenticando",
+                            statusLog = "SPP conectado (${uuid.toString().substring(0, 8)}), autenticando..."
+                        )
+                    }
+                    // Reset auth flags so SPP starts fresh
+                    authDone = false
+                    authInProgress = false
+                    startAuth(viaSpp = true)
+                    return@execute
                 }
             }
+
+            _state.update {
+                it.copy(
+                    connectionState = ConnectionState.DISCONNECTED,
+                    transportLabel = "Solo audio A2DP (sin RCSP)",
+                    statusLog = "No se pudo abrir canal RCSP BLE ni SPP"
+                )
+            }
+        }
+    }
+
+    private fun tryConnectSpp(device: BluetoothDevice, uuid: UUID, insecure: Boolean): Boolean {
+        var sock: BluetoothSocket? = null
+        return try {
+            sock = if (insecure) {
+                device.createInsecureRfcommSocketToServiceRecord(uuid)
+            } else {
+                device.createRfcommSocketToServiceRecord(uuid)
+            }
+            val target = sock
+            val killer = Thread {
+                try {
+                    Thread.sleep(2500)
+                    if (!target.isConnected) {
+                        try { target.close() } catch (_: Throwable) {}
+                    }
+                } catch (_: InterruptedException) {}
+            }.apply { isDaemon = true; start() }
+
+            sock.connect()
+            killer.interrupt()
+
+            sppSocket = sock
+            sppOut = sock.outputStream
+            sppIn = sock.inputStream
+            sppThread = Thread {
+                val buf = ByteArray(1024)
+                try {
+                    while (sppIn != null) {
+                        val n = sppIn?.read(buf) ?: -1
+                        if (n <= 0) break
+                        onIncomingBytes(buf.copyOfRange(0, n))
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply { isDaemon = true; start() }
+            true
+        } catch (_: Throwable) {
+            try { sock?.close() } catch (_: Throwable) {}
+            false
         }
     }
 
@@ -322,17 +453,61 @@ class KzBluetoothManager(private val context: Context) {
         return auth
     }
 
-    private fun startAuth() {
-        if (authDone || authInProgress) return
+    private fun startAuth(viaSpp: Boolean) {
+        if (authDone) {
+            afterAuth()
+            return
+        }
+        if (authInProgress) return
         authInProgress = true
         io.execute {
-            val a = ensureAuth() ?: return@execute
-            val rand = a.getRandomAuthData()
-            authRandom = rand
-            if (rand != null && rand.isNotEmpty()) {
-                writeRaw(rand)
+            var sent = false
+            try {
+                val a = ensureAuth()
+                if (a != null) {
+                    val rand = a.getRandomAuthData()
+                    authRandom = rand
+                    if (rand != null && rand.isNotEmpty()) {
+                        sent = writeRaw(rand)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+
+            // Match BleBridge.java: if chip doesn't reply AUTH_OK within 1.6s, proceed to query info anyway
+            try {
+                Thread.sleep(if (sent) 1600 else 300)
+            } catch (_: InterruptedException) {
+            }
+
+            if (!authDone && (writeChar != null || sppOut != null)) {
+                _state.update {
+                    it.copy(
+                        statusLog = if (viaSpp) {
+                            "Sin respuesta auth SPP, consultando RCSP directo..."
+                        } else {
+                            "Sin respuesta auth BLE, consultando RCSP directo..."
+                        }
+                    )
+                }
+                afterAuth()
+            } else if (!authDone) {
+                authInProgress = false
             }
         }
+    }
+
+    private fun afterAuth() {
+        authDone = true
+        authInProgress = false
+        _state.update {
+            it.copy(
+                connectionState = ConnectionState.CONNECTED_RCSP,
+                transportLabel = if (sppOut != null) "Conectado · Classic SPP RCSP" else "Conectado · BLE RCSP",
+                statusLog = "Enlace RCSP listo"
+            )
+        }
+        refreshInfo()
     }
 
     private fun onIncomingBytes(chunk: ByteArray) {
@@ -377,16 +552,7 @@ class KzBluetoothManager(private val context: Context) {
         if (authDone) return
         val a = auth ?: return
         if (b.contentEquals(JlProtocol.AUTH_OK)) {
-            authDone = true
-            authInProgress = false
-            _state.update {
-                it.copy(
-                    connectionState = ConnectionState.CONNECTED_RCSP,
-                    transportLabel = if (sppOut != null) "Conectado · Classic SPP RCSP" else "Conectado · BLE RCSP",
-                    statusLog = "Autenticación JieLi completada"
-                )
-            }
-            refreshInfo()
+            afterAuth()
             return
         }
         if (b.size == 17 && b[0] == 1.toByte() && authRandom != null) {
@@ -405,16 +571,17 @@ class KzBluetoothManager(private val context: Context) {
     }
 
     private fun handleRcspFrame(pkt: ByteArray) {
-        if (pkt.size < 10) return
+        if (pkt.size < 9) return
+        rcspSeen = true
+        if (!authDone) {
+            afterAuth()
+        }
         val flags = pkt[3].toInt() and 0xFF
         val opcode = pkt[4].toInt() and 0xFF
-        val len = ((pkt[5].toInt() and 0xFF) shl 8) or (pkt[6].toInt() and 0xFF)
-        val isResponse = (flags and 0x80) == 0
-        val headerOverhead = if (isResponse) 2 else 1 // sn + status (if response)
-        val paramStart = 7 + headerOverhead
-        val paramEnd = (7 + len).coerceAtMost(pkt.size - 1)
-        if (paramStart > paramEnd) return
-        val param = pkt.copyOfRange(paramStart, paramEnd)
+        val isCmd = (flags and 0x80) != 0
+        val off = if (isCmd) 8 else 9
+        if (off >= pkt.size - 1) return
+        val param = pkt.copyOfRange(off, pkt.size - 1)
 
         when (opcode) {
             JlProtocol.CMD_GET_SYS_INFO, JlProtocol.CMD_SET_SYS_INFO -> parseSysInfo(param)
@@ -423,15 +590,25 @@ class KzBluetoothManager(private val context: Context) {
     }
 
     private fun parseSysInfo(param: ByteArray) {
-        if (param.isEmpty()) return
-        var idx = 1 // skip function byte (0xFF)
-        while (idx + 1 < param.size) {
+        if (param.size < 2) return
+        val b0 = param[0].toInt() and 0xFF
+        val skip = b0 == 0xFF || b0 == 0x00
+        if (!parseSys(param, skip) && skip) {
+            parseSys(param, false)
+        }
+    }
+
+    private fun parseSys(param: ByteArray, skipFunc: Boolean): Boolean {
+        var idx = if (skipFunc && param.size >= 3) 1 else 0
+        var parsedAny = false
+        while (idx + 2 <= param.size) {
             val size = param[idx].toInt() and 0xFF
             val type = param[idx + 1].toInt() and 0xFF
             if (size < 1 || idx + 1 + size > param.size) break
             val value = param.copyOfRange(idx + 2, idx + 1 + size)
             when (type) {
                 JlProtocol.ATTR_BATTERY -> if (value.isNotEmpty()) {
+                    parsedAny = true
                     val l = value[0].toInt() and 0xFF
                     val r = if (value.size > 1) value[1].toInt() and 0xFF else l
                     val c = if (value.size > 2) value[2].toInt() and 0xFF else null
@@ -440,6 +617,7 @@ class KzBluetoothManager(private val context: Context) {
                     }
                 }
                 JlProtocol.ATTR_NOISE -> if (value.isNotEmpty()) {
+                    parsedAny = true
                     val modeCode = value[0].toInt() and 0xFF
                     val resolved = when (modeCode) {
                         1 -> SoundMode.ANC
@@ -449,6 +627,7 @@ class KzBluetoothManager(private val context: Context) {
                     _state.update { it.copy(activeMode = resolved) }
                 }
                 JlProtocol.ATTR_VOLUME -> if (value.isNotEmpty()) {
+                    parsedAny = true
                     val step = (value[0].toInt() and 0xFF).coerceIn(0, 31)
                     val pct = (step * 100) / 31
                     _state.update { it.copy(volumePercent = pct) }
@@ -456,11 +635,12 @@ class KzBluetoothManager(private val context: Context) {
             }
             idx += 1 + size
         }
+        return parsedAny
     }
 
     private fun parseAdvInfo(param: ByteArray) {
         var idx = 0
-        while (idx + 1 < param.size) {
+        while (idx + 2 <= param.size) {
             val size = param[idx].toInt() and 0xFF
             val type = param[idx + 1].toInt() and 0xFF
             if (size < 1 || idx + 1 + size > param.size) break
@@ -568,6 +748,7 @@ class KzBluetoothManager(private val context: Context) {
     }
 
     private fun disconnectInternal(keepStateReset: Boolean) {
+        stopBleScan()
         try { gatt?.disconnect(); gatt?.close() } catch (_: Throwable) {}
         gatt = null
         writeChar = null
@@ -579,6 +760,7 @@ class KzBluetoothManager(private val context: Context) {
         sppThread = null
         authDone = false
         authInProgress = false
+        rcspSeen = false
         if (keepStateReset) {
             _state.update {
                 it.copy(

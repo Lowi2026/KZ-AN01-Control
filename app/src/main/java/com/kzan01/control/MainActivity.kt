@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
                     hasPermission = hasRequiredPermissions,
                     onRequestPermission = { requestAllPermissions() },
                     onRefresh = {
-                        if (uiState.deviceAddress != null) {
+                        if (uiState.connectionState == com.kzan01.control.bluetooth.ConnectionState.CONNECTED_RCSP) {
                             btManager.refreshInfo()
                         } else {
                             btManager.autoFindAndConnect()
