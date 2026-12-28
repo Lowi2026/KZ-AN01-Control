@@ -1,12 +1,12 @@
 package com.kzan01.control.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -16,13 +16,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kzan01.control.bluetooth.ConnectionState
 import com.kzan01.control.bluetooth.KzUiState
 import com.kzan01.control.bluetooth.SoundMode
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,53 +39,40 @@ fun KzControlScreen(
     onSelectDevice: (String) -> Unit
 ) {
     var showDeviceSheet by remember { mutableStateOf(false) }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+            MediumTopAppBar(
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.mediumTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
                 ),
                 title = {
-                    Column {
-                        Text(
-                            text = state.deviceName,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val dotColor = when (state.connectionState) {
-                                ConnectionState.CONNECTED_RCSP -> Color(0xFF22C55E)
-                                ConnectionState.CONNECTED_A2DP_ONLY,
-                                ConnectionState.CONNECTING -> Color(0xFFF59E0B)
-                                ConnectionState.DISCONNECTED -> Color(0xFFEF4444)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Text(
-                                text = state.transportLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = state.deviceName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 actions = {
                     IconButton(onClick = { showDeviceSheet = true }) {
-                        Icon(Icons.Rounded.BluetoothSearching, contentDescription = "Dispositivos")
+                        Icon(
+                            imageVector = Icons.Rounded.BluetoothSearching,
+                            contentDescription = "Dispositivos emparejados"
+                        )
                     }
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Actualizar estado"
+                        )
                     }
                 }
             )
@@ -96,8 +86,14 @@ fun KzControlScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            ConnectionStatusChip(
+                connectionState = state.connectionState,
+                label = state.transportLabel,
+                onClick = { showDeviceSheet = true }
+            )
+
             if (!hasPermission) {
-                PermissionCard(onRequestPermission)
+                PermissionBanner(onRequestPermission)
             }
 
             BatteryHeroCard(state)
@@ -105,88 +101,116 @@ fun KzControlScreen(
             Text(
                 text = "MODOS DE SONIDO",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            val triggerMode: (SoundMode, String) -> Unit = { mode, label ->
+                onSelectMode(mode)
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = "Modo cambiado a $label",
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ModeCard(
+                    M3ModeCard(
                         modifier = Modifier.weight(1f),
                         title = "Cancelación ANC",
                         subtitle = "Aísla ruido externo",
                         icon = Icons.Rounded.NoiseControlOff,
                         selected = state.activeMode == SoundMode.ANC,
-                        onClick = { onSelectMode(SoundMode.ANC) }
+                        onClick = { triggerMode(SoundMode.ANC, "Cancelación ANC") }
                     )
-                    ModeCard(
+                    M3ModeCard(
                         modifier = Modifier.weight(1f),
                         title = "Transparencia",
                         subtitle = "Escucha el entorno",
                         icon = Icons.Rounded.Hearing,
                         selected = state.activeMode == SoundMode.TRANSPARENCY,
-                        onClick = { onSelectMode(SoundMode.TRANSPARENCY) }
+                        onClick = { triggerMode(SoundMode.TRANSPARENCY, "Transparencia") }
                     )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ModeCard(
+                    M3ModeCard(
                         modifier = Modifier.weight(1f),
                         title = "Modo Gaming",
                         subtitle = "Baja latencia",
                         icon = Icons.Rounded.SportsEsports,
                         selected = state.activeMode == SoundMode.GAMING,
-                        onClick = { onSelectMode(SoundMode.GAMING) }
+                        onClick = { triggerMode(SoundMode.GAMING, "Modo Gaming") }
                     )
-                    ModeCard(
+                    M3ModeCard(
                         modifier = Modifier.weight(1f),
                         title = "Modo Estándar",
                         subtitle = "Audio balanceado",
                         icon = Icons.Rounded.Headphones,
                         selected = state.activeMode == SoundMode.STANDARD,
-                        onClick = { onSelectMode(SoundMode.STANDARD) }
+                        onClick = { triggerMode(SoundMode.STANDARD, "Modo Estándar") }
                     )
                 }
             }
 
-            VolumeCard(
+            M3VolumeCard(
                 volumePercent = state.volumePercent,
                 onVolumeChange = onVolumeChange
             )
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                shape = MaterialTheme.shapes.small,
+                tonalElevation = 1.dp,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = state.statusLog,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = state.statusLog,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 
     if (showDeviceSheet) {
-        ModalBottomSheet(onDismissRequest = { showDeviceSheet = false }) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showDeviceSheet = false },
+            sheetState = sheetState
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Dispositivos emparejados",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleMedium
                 )
+                HorizontalDivider()
                 if (state.bondedDevices.isEmpty()) {
                     Text(
                         text = "No hay dispositivos Bluetooth emparejados.",
@@ -202,8 +226,17 @@ fun KzControlScreen(
                             leadingContent = {
                                 Icon(Icons.Rounded.Headset, contentDescription = null)
                             },
+                            trailingContent = {
+                                if (state.deviceAddress == mac) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = "Seleccionado",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            },
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .clickable {
                                     showDeviceSheet = false
                                     onSelectDevice(mac)
@@ -218,31 +251,59 @@ fun KzControlScreen(
 }
 
 @Composable
-private fun PermissionCard(onRequestPermission: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
+private fun ConnectionStatusChip(
+    connectionState: ConnectionState,
+    label: String,
+    onClick: () -> Unit
+) {
+    val dotColor = when (connectionState) {
+        ConnectionState.CONNECTED_RCSP -> Color(0xFF22C55E)
+        ConnectionState.CONNECTED_A2DP_ONLY,
+        ConnectionState.CONNECTING -> Color(0xFFF59E0B)
+        ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.error
+    }
+
+    AssistChip(
+        onClick = onClick,
+        label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
+    )
+}
+
+@Composable
+private fun PermissionBanner(onRequestPermission: () -> Unit) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Icon(Icons.Rounded.BluetoothDisabled, contentDescription = null)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Permiso Bluetooth requerido",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleSmall
                 )
                 Text(
                     text = "Necesario para conectar con tus KZ AN01",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
-            Button(onClick = onRequestPermission) {
+            FilledTonalButton(onClick = onRequestPermission) {
                 Text("Conceder")
             }
         }
@@ -251,10 +312,11 @@ private fun PermissionCard(onRequestPermission: () -> Unit) {
 
 @Composable
 private fun BatteryHeroCard(state: KzUiState) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ElevatedCard(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -264,8 +326,7 @@ private fun BatteryHeroCard(state: KzUiState) {
             Text(
                 text = "BATERÍA",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Row(
@@ -311,11 +372,19 @@ private fun BatteryTile(
     label: String,
     percent: Int?
 ) {
-    Surface(
+    val isLow = percent != null && percent <= 20
+    val indicatorColor = if (isLow) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
+    Card(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        )
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -326,13 +395,13 @@ private fun BatteryTile(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = badge,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -343,10 +412,12 @@ private fun BatteryTile(
             )
             LinearProgressIndicator(
                 progress = { ((percent ?: 0).coerceIn(0, 100)) / 100f },
+                color = indicatorColor,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                strokeCap = StrokeCap.Round,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(CircleShape)
+                    .height(6.dp)
             )
             Text(
                 text = label,
@@ -358,7 +429,7 @@ private fun BatteryTile(
 }
 
 @Composable
-private fun ModeCard(
+private fun M3ModeCard(
     modifier: Modifier = Modifier,
     title: String,
     subtitle: String,
@@ -366,23 +437,36 @@ private fun ModeCard(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-    }
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        label = "modeContainer"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        label = "modeContent"
+    )
     val border = if (selected) {
-        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
     } else {
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
 
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        color = containerColor,
+    Card(
+        onClick = onClick,
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = containerColor,
+            contentColor = contentColor
+        ),
         border = border
     ) {
         Column(
@@ -396,15 +480,16 @@ private fun ModeCard(
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = title,
-                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    contentDescription = title
                 )
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                )
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Activo",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             Text(
                 text = title,
@@ -414,21 +499,26 @@ private fun ModeCard(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
     }
 }
 
 @Composable
-private fun VolumeCard(
+private fun M3VolumeCard(
     volumePercent: Int,
     onVolumeChange: (Int) -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    OutlinedCard(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -437,24 +527,40 @@ private fun VolumeCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Volumen",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.titleSmall
                 )
                 Text(
                     text = "$volumePercent%",
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
-            Slider(
-                value = volumePercent.toFloat(),
-                onValueChange = { onVolumeChange(it.toInt()) },
-                valueRange = 0f..100f
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VolumeDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = volumePercent.toFloat(),
+                    onValueChange = { onVolumeChange(it.toInt()) },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.VolumeUp,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

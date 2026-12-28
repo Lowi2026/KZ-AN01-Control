@@ -9,14 +9,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.kzan01.control.bluetooth.KzBluetoothManager
 import com.kzan01.control.service.KzControlService
 import com.kzan01.control.ui.KzControlScreen
+import com.kzan01.control.ui.KzTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -45,17 +43,9 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val context = LocalContext.current
-            val darkTheme = isSystemInDarkTheme()
-            val colorScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            } else {
-                if (darkTheme) darkColorScheme() else lightColorScheme()
-            }
-
             val uiState by btManager.state.collectAsState()
 
-            MaterialTheme(colorScheme = colorScheme) {
+            KzTheme {
                 KzControlScreen(
                     state = uiState,
                     hasPermission = hasRequiredPermissions,
