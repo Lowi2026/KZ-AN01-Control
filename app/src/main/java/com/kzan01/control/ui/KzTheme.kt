@@ -1,7 +1,6 @@
 package com.kzan01.control.ui
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -18,7 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val DarkPalette = darkColorScheme(
+private val AmoledDarkPalette = darkColorScheme(
     primary = Color(0xFFA8C7FA),
     onPrimary = Color(0xFF062E6F),
     primaryContainer = Color(0xFF0842A0),
@@ -27,10 +26,19 @@ private val DarkPalette = darkColorScheme(
     onSecondary = Color(0xFF003355),
     secondaryContainer = Color(0xFF004A77),
     onSecondaryContainer = Color(0xFFC2E7FF),
-    background = Color(0xFF111318),
-    surface = Color(0xFF111318),
-    surfaceVariant = Color(0xFF44474E),
-    onSurfaceVariant = Color(0xFFC4C6D0)
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFE6E6EC),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFE6E6EC),
+    surfaceVariant = Color(0xFF23262E),
+    onSurfaceVariant = Color(0xFFC4C6D0),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0C0D10),
+    surfaceContainer = Color(0xFF14161B),
+    surfaceContainerHigh = Color(0xFF1C1F26),
+    surfaceContainerHighest = Color(0xFF252932),
+    outline = Color(0xFF5A5E68),
+    outlineVariant = Color(0xFF2A2D36)
 )
 
 private val LightPalette = lightColorScheme(
@@ -68,17 +76,33 @@ private val AppTypography = Typography(
 
 @Composable
 fun KzTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
+    val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkPalette
+        darkTheme -> AmoledDarkPalette
         else -> LightPalette
+    }
+
+    // Enforce true AMOLED black (#000000) background & surface while keeping Dynamic Color accents
+    val colorScheme = if (darkTheme) {
+        baseScheme.copy(
+            background = Color(0xFF000000),
+            surface = Color(0xFF000000),
+            surfaceContainerLowest = Color(0xFF000000),
+            surfaceContainerLow = Color(0xFF0C0D10),
+            surfaceContainer = Color(0xFF14161B),
+            surfaceContainerHigh = Color(0xFF1C1F26),
+            surfaceContainerHighest = Color(0xFF252932),
+            outlineVariant = Color(0xFF2A2D36)
+        )
+    } else {
+        baseScheme
     }
 
     MaterialTheme(
